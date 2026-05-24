@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import {
   LineChart,
   Line,
@@ -16,12 +16,16 @@ import {
 import {
   TrendingUp,
   Users,
-  ShoppingCart,
   DollarSign,
   Activity,
   AlertTriangle,
   Shield,
   Zap,
+  RefreshCw,
+  Download,
+  Bell,
+  ChevronDown,
+  Star,
 } from 'lucide-react';
 
 // Types
@@ -60,8 +64,17 @@ interface DashboardData {
   }>;
 }
 
-// Simple KPI Card Component
-function KPICard({ title, value, change, icon: Icon }: any) {
+// Available cryptocurrencies
+const CRYPTO_LIST = [
+  { id: 'bitcoin', name: 'Bitcoin', symbol: 'BTC', color: '#f7931a' },
+  { id: 'ethereum', name: 'Ethereum', symbol: 'ETH', color: '#627eea' },
+  { id: 'solana', name: 'Solana', symbol: 'SOL', color: '#00ffbd' },
+  { id: 'dogecoin', name: 'Dogecoin', symbol: 'DOGE', color: '#c2a633' },
+  { id: 'cardano', name: 'Cardano', symbol: 'ADA', color: '#0033ad' },
+];
+
+// KPI Card Component
+function KPICard({ title, value, change, icon: Icon, trend }: any) {
   return (
     <div className="rounded-xl border border-blue-500/20 bg-gradient-to-br from-card to-card/80 p-6 hover:border-blue-500/40 transition-all duration-300">
       <div className="flex items-center justify-between">
@@ -73,25 +86,38 @@ function KPICard({ title, value, change, icon: Icon }: any) {
       </div>
       {change && (
         <p className={`mt-2 text-sm ${change.isPositive ? 'text-green-500' : 'text-red-500'}`}>
-          {change.isPositive ? '↑' : '↓'} {change.value}% from last month
+          {change.isPositive ? '↑' : '↓'} {change.value}%
         </p>
+      )}
+      {trend && (
+        <div className="mt-2 h-1 w-full rounded-full bg-gray-200 dark:bg-gray-700">
+          <div 
+            className={`h-1 rounded-full ${trend > 0 ? 'bg-green-500' : 'bg-red-500'}`}
+            style={{ width: `${Math.min(100, Math.abs(trend))}%` }}
+          />
+        </div>
       )}
     </div>
   );
 }
 
-// Simple Chart Card Component
-function ChartCard({ title, subtitle, children }: any) {
+// Chart Card Component
+function ChartCard({ title, subtitle, children, action }: any) {
   return (
     <div className="rounded-xl border border-blue-500/20 bg-gradient-to-br from-card to-card/80 p-6">
-      <h3 className="text-lg font-semibold text-foreground">{title}</h3>
-      <p className="text-sm text-foreground/50">{subtitle}</p>
+      <div className="flex items-center justify-between mb-2">
+        <div>
+          <h3 className="text-lg font-semibold text-foreground">{title}</h3>
+          <p className="text-sm text-foreground/50">{subtitle}</p>
+        </div>
+        {action && <div>{action}</div>}
+      </div>
       <div className="mt-4">{children}</div>
     </div>
   );
 }
 
-// Simple Prediction Card Component
+// Prediction Card Component
 function PredictionCard({ title, prediction, confidence, timeframe, details }: any) {
   return (
     <div className="rounded-xl border border-blue-500/20 bg-gradient-to-br from-card to-card/80 p-5 hover:border-blue-500/40 transition-all duration-300">
@@ -105,8 +131,9 @@ function PredictionCard({ title, prediction, confidence, timeframe, details }: a
     </div>
   );
 }
-// Simple Anomaly Alert Component
-function AnomalyAlert({ title, description, severity, metric, value, timestamp }: any) {
+
+// Anomaly Alert Component
+function AnomalyAlert({ title, description, severity, metric, value, timestamp, onDismiss }: any) {
   const getColorClass = () => {
     switch(severity) {
       case 'high': return 'from-red-500/20 to-red-500/5 border-red-500/30';
@@ -128,16 +155,22 @@ function AnomalyAlert({ title, description, severity, metric, value, timestamp }
         <p className="text-sm text-foreground/70">{description}</p>
         <p className="mt-1 text-xs font-medium text-foreground/80">{metric}: {value}</p>
       </div>
+      {onDismiss && (
+        <button onClick={onDismiss} className="text-foreground/40 hover:text-foreground/80">
+          ✕
+        </button>
+      )}
     </div>
   );
 }
+
 // Transform crypto data to dashboard format
-function transformCryptoToDashboard(cryptoData: any[]): DashboardData {
+function transformCryptoToDashboard(cryptoData: any[], cryptoName: string): DashboardData {
   if (!cryptoData || cryptoData.length === 0) {
     return getMockData();
   }
 
-  const timeSeries = cryptoData.map((item, index) => ({
+  const timeSeries = cryptoData.map((item) => ({
     date: item.date,
     revenue: item.value,
     sales: Math.floor(item.value / 10),
@@ -173,12 +206,12 @@ function transformCryptoToDashboard(cryptoData: any[]): DashboardData {
     anomalies: [
       {
         id: '1',
-        title: 'Bitcoin Volatility Alert',
+        title: `${cryptoName} Volatility Alert`,
         description: `Price moved ${Math.abs(growth).toFixed(1)}% in last 30 days`,
         severity: Math.abs(growth) > 20 ? 'high' : Math.abs(growth) > 10 ? 'medium' : 'low',
         metric: 'Crypto Price',
         value: `$${currentValue.toLocaleString()}`,
-        timestamp: 'Just now',
+        timestamp: new Date().toLocaleTimeString(),
       },
     ],
     predictions: [
@@ -214,41 +247,105 @@ export function Dashboard() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [dataSource, setDataSource] = useState<'crypto' | 'mock'>('crypto');
+  const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [selectedCrypto, setSelectedCrypto] = useState('bitcoin');
+  const [selectedCryptoName, setSelectedCryptoName] = useState('Bitcoin');
+  const [showAlert, setShowAlert] = useState(false);
+  const [alertPrice, setAlertPrice] = useState('');
+  const [anomalies, setAnomalies] = useState<any[]>([]);
+  const [favoriteCoins, setFavoriteCoins] = useState<string[]>([]);
+
+  const fetchData = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const response = await fetch(
+        `https://api.coingecko.com/api/v3/coins/${selectedCrypto}/market_chart?vs_currency=usd&days=30&interval=daily`
+      );
+      
+      if (response.ok) {
+        const rawData = await response.json();
+        const prices = rawData.prices.map(([timestamp, price]: [number, number]) => ({
+          date: new Date(timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+          value: price,
+        }));
+        
+        const dashboardData = transformCryptoToDashboard(prices, selectedCryptoName);
+        setData(dashboardData);
+        setDataSource('crypto');
+        setLastUpdated(new Date());
+        
+        // Check for price alert
+        const currentPrice = prices[prices.length-1]?.value;
+        if (alertPrice && currentPrice >= parseInt(alertPrice)) {
+          setShowAlert(true);
+          setTimeout(() => setShowAlert(false), 5000);
+        }
+        
+        console.log('[Dashboard] Data updated at:', new Date().toLocaleTimeString());
+        console.log('[Dashboard] Current price: $', currentPrice);
+      } else {
+        throw new Error('API request failed');
+      }
+    } catch (error) {
+      console.log('[Dashboard] API error, using mock data:', error);
+      setData(getMockData());
+      setDataSource('mock');
+      setLastUpdated(new Date());
+    } finally {
+      setIsRefreshing(false);
+      setLoading(false);
+    }
+  }, [selectedCrypto, selectedCryptoName, alertPrice]);
+
+  // Add anomaly when price changes significantly
+  useEffect(() => {
+    if (data && dataSource === 'crypto') {
+      const newAnomaly = {
+        id: Date.now().toString(),
+        title: `${selectedCryptoName} Price Movement`,
+        description: `Price changed by ${data.metrics.growth > 0 ? '+' : ''}${data.metrics.growth}% in last 30 days`,
+        severity: Math.abs(data.metrics.growth) > 15 ? 'high' : Math.abs(data.metrics.growth) > 8 ? 'medium' : 'low',
+        metric: 'Price Change',
+        value: `$${data.metrics.sales.toLocaleString()}`,
+        timestamp: 'Just now',
+      };
+      setAnomalies(prev => [newAnomaly, ...prev].slice(0, 5));
+    }
+  }, [data, dataSource, selectedCryptoName]);
+
+  // Download report as JSON
+  const downloadReport = () => {
+    const reportData = {
+      crypto: selectedCryptoName,
+      timestamp: lastUpdated,
+      metrics: data?.metrics,
+      predictions: data?.predictions,
+      anomalies: anomalies,
+    };
+    const blob = new Blob([JSON.stringify(reportData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${selectedCryptoName}_report_${new Date().toISOString().split('T')[0]}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Toggle favorite coin
+  const toggleFavorite = () => {
+    setFavoriteCoins(prev => 
+      prev.includes(selectedCrypto) 
+        ? prev.filter(c => c !== selectedCrypto)
+        : [...prev, selectedCrypto]
+    );
+  };
 
   useEffect(() => {
-    const fetchData = async () => {
-      try {
-        // Try to fetch real crypto data from backend
-        const response = await fetch('http://localhost:5000/api/analytics/crypto');
-        
-        if (response.ok) {
-          const cryptoData = await response.json();
-          if (cryptoData.success && cryptoData.data) {
-            const dashboardData = transformCryptoToDashboard(cryptoData.data);
-            setData(dashboardData);
-            setDataSource('crypto');
-            console.log('[Dashboard] Using real crypto data from backend');
-          } else {
-            throw new Error('Invalid crypto data');
-          }
-        } else {
-          throw new Error('Backend not available');
-        }
-      } catch (error) {
-        console.log('[Dashboard] Backend not available, using mock data:', error);
-        setData(getMockData());
-        setDataSource('mock');
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchData();
-
-    // Refresh every 2 minutes
-    const interval = setInterval(fetchData, 120000);
+    const interval = setInterval(fetchData, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchData]);
 
   if (loading) {
     return (
@@ -272,6 +369,15 @@ export function Dashboard() {
   return (
     <div className="min-h-screen bg-gradient-to-b from-background/30 to-background/60 py-8 px-4">
       <div className="mx-auto max-w-7xl">
+        {/* Price Alert Popup */}
+        {showAlert && (
+          <div className="fixed top-20 right-4 z-50 animate-bounce">
+            <div className="bg-gradient-to-r from-green-500 to-emerald-500 text-white px-4 py-2 rounded-lg shadow-lg">
+              🎯 Price target reached! ${alertPrice}
+            </div>
+          </div>
+        )}
+
         {/* Header */}
         <div className="mb-8 text-center">
           <div className="inline-block">
@@ -283,16 +389,90 @@ export function Dashboard() {
             Crypto <span className="bg-gradient-to-r from-blue-500 to-cyan-500 bg-clip-text text-transparent">Analytics</span>
           </h1>
           <p className="text-foreground/60 max-w-2xl mx-auto">
-            Real-time Bitcoin market data with AI-powered predictions
+            Real-time cryptocurrency market data with AI-powered predictions
           </p>
           <div className="w-24 h-1 bg-gradient-to-r from-blue-500 to-cyan-500 mx-auto rounded-full mt-4" />
           
-          {/* Data Source Indicator */}
-          <div className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30">
-            <div className={`h-2 w-2 rounded-full ${dataSource === 'crypto' ? 'bg-green-500 animate-pulse' : 'bg-yellow-500'}`} />
-            <span className="text-xs text-foreground/60">
-              {dataSource === 'crypto' ? 'Live Crypto Data' : 'Demo Mode (Mock Data)'}
-            </span>
+          {/* Controls Section */}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+            {/* Crypto Selector */}
+            <div className="relative">
+              <select
+  value={selectedCrypto}
+  onChange={(e) => {
+    setSelectedCrypto(e.target.value);
+    const crypto = CRYPTO_LIST.find(c => c.id === e.target.value);
+    setSelectedCryptoName(crypto?.name || 'Bitcoin');
+  }}
+  className="px-3 py-1 rounded-lg bg-gray-800 dark:bg-gray-800 border border-blue-500/50 text-white dark:text-white text-sm font-medium focus:outline-none cursor-pointer"
+  style={{ backgroundColor: '#1e293b', color: '#ffffff' }}
+>
+                {CRYPTO_LIST.map(crypto => (
+                  <option key={crypto.id} value={crypto.id}>
+                    {crypto.name} ({crypto.symbol})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Favorite Button */}
+            <button
+              onClick={toggleFavorite}
+              className={`inline-flex items-center gap-1 px-3 py-1 rounded-lg border transition-all duration-300 ${
+                favoriteCoins.includes(selectedCrypto)
+                  ? 'bg-yellow-500/20 border-yellow-500/30 text-yellow-500'
+                  : 'bg-blue-500/20 border-blue-500/30 text-foreground/60'
+              }`}
+            >
+              <Star className={`h-3 w-3 ${favoriteCoins.includes(selectedCrypto) ? 'fill-yellow-500' : ''}`} />
+              <span className="text-xs">Favorite</span>
+            </button>
+
+            {/* Price Alert Input */}
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30">
+              <Bell className="h-3 w-3 text-foreground/60" />
+              <input
+                type="number"
+                placeholder="Set price alert"
+                value={alertPrice}
+                onChange={(e) => setAlertPrice(e.target.value)}
+                className="w-24 bg-transparent text-xs text-foreground/60 placeholder-foreground/40 focus:outline-none"
+              />
+            </div>
+            
+            {/* Data Source Indicator */}
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30">
+              <div className={`h-2 w-2 rounded-full ${dataSource === 'crypto' ? 'bg-green-500 animate-pulse' : 'bg-yellow-500'}`} />
+              <span className="text-xs text-foreground/60">
+                {dataSource === 'crypto' ? 'Live Data' : 'Demo Mode'}
+              </span>
+            </div>
+            
+            {/* Last Updated */}
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30">
+              <span className="text-xs text-foreground/60">
+                Updated: {lastUpdated.toLocaleTimeString()}
+              </span>
+            </div>
+            
+            {/* Refresh Button */}
+            <button
+              onClick={fetchData}
+              disabled={isRefreshing}
+              className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/20 border border-blue-500/30 hover:bg-blue-500/30 transition-all duration-300"
+            >
+              <RefreshCw className={`h-3 w-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span className="text-xs text-foreground/60">Refresh</span>
+            </button>
+
+            {/* Download Report Button */}
+            <button
+              onClick={downloadReport}
+              className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-green-500/20 border border-green-500/30 hover:bg-green-500/30 transition-all duration-300"
+            >
+              <Download className="h-3 w-3" />
+              <span className="text-xs text-foreground/60">Export</span>
+            </button>
           </div>
         </div>
 
@@ -303,12 +483,14 @@ export function Dashboard() {
             value={`$${(data.metrics.revenue / 1000).toFixed(1)}B`}
             change={{ value: data.metrics.growth, isPositive: data.metrics.growth > 0 }}
             icon={DollarSign}
+            trend={data.metrics.growth}
           />
           <KPICard
             title="Current Price"
-            value={`$${(data.metrics.sales).toLocaleString()}`}
+            value={`$${data.metrics.sales.toLocaleString()}`}
             change={{ value: data.metrics.growth / 2, isPositive: data.metrics.growth > 0 }}
             icon={TrendingUp}
+            trend={data.metrics.growth / 2}
           />
           <KPICard
             title="Active Addresses"
@@ -319,6 +501,7 @@ export function Dashboard() {
             title="30d Change"
             value={`${data.metrics.growth > 0 ? '+' : ''}${data.metrics.growth}%`}
             icon={Zap}
+            trend={data.metrics.growth}
           />
         </div>
 
@@ -407,12 +590,16 @@ export function Dashboard() {
         </div>
 
         {/* Anomalies */}
-        {data.anomalies.length > 0 && (
+        {(data.anomalies.length > 0 || anomalies.length > 0) && (
           <div className="mb-8">
             <h2 className="text-2xl font-bold text-foreground mb-4">Detected Anomalies</h2>
             <div className="space-y-3">
-              {data.anomalies.map((anomaly) => (
-                <AnomalyAlert key={anomaly.id} {...anomaly} />
+              {[...data.anomalies, ...anomalies].slice(0, 5).map((anomaly) => (
+                <AnomalyAlert 
+                  key={anomaly.id} 
+                  {...anomaly} 
+                  onDismiss={() => setAnomalies(prev => prev.filter(a => a.id !== anomaly.id))}
+                />
               ))}
             </div>
           </div>
@@ -422,7 +609,7 @@ export function Dashboard() {
   );
 }
 
-// Mock data function (fallback when backend is not available)
+// Mock data function (fallback when API is not available)
 function getMockData(): DashboardData {
   const today = new Date();
   const timeSeries = Array.from({ length: 30 }, (_, i) => {
